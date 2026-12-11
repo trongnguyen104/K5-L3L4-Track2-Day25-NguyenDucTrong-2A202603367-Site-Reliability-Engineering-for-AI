@@ -19,8 +19,8 @@ import time
 # --------------------------------------------------------------------------
 CONFIG = {
     "primary_model": "main-large",
-    "fallback_model": None,          # e.g. "fallback-small"; None = no fallback
-    "max_attempts": 1,               # total tries per model (1 = no retry)
+    "fallback_model": "fallback-small",          # e.g. "fallback-small"; None = no fallback
+    "max_attempts": 3,               # total tries per model (1 = no retry)
     "request_timeout_s": 10.0,       # per provider call
     "max_inflight": 1000,            # gateway concurrency cap (C)
     "tenant_rate_per_s": 1000.0,     # token-bucket refill per tenant, requests/s (C)
@@ -34,18 +34,20 @@ CONFIG = {
 # B1 · Retry with backoff
 # --------------------------------------------------------------------------
 def backoff_delay(attempt: int, retry_after_s: float | None, rng: random.Random) -> float:
-    """Seconds to wait before retry number `attempt` (1 = first retry).
+    """Exponential backoff with full jitter and Retry-After support."""
+    base = 0.1
+    cap = 0.5
+    
+    exponential = min(cap, base * (2 ** max(0, attempt - 1)))
+    jitter = rng.uniform(0.0, exponential)
+    if retry_after_s is not None:
+        return max(jitter, retry_after_s)
 
-    `retry_after_s` is the provider's `retry-after` header when it sent a 429,
-    else None. TODO: exponential backoff with full jitter, honour retry-after,
-    and cap the delay so a retry never blows the TTFT SLO on its own.
-    """
-    return 0.0
-
+    return jitter
 
 def is_retryable(status: int) -> bool:
-    """Which provider statuses are worth retrying? TODO: decide and justify."""
-    return False
+    """Retry only transient provider failures."""
+    return status in (408, 429, 500, 502, 503, 504)
 
 
 # --------------------------------------------------------------------------
@@ -57,15 +59,40 @@ class CircuitBreaker:
     The starter never opens, so every request keeps hammering a dead model."""
 
     def __init__(self, failure_threshold: int, reset_s: float):
-        self.failure_threshold = failure_threshold
-        self.reset_s = reset_s
+        self.failure_threshold = max(1, int(failure_threshold))
+        self.reset_s = max(0.0, float(reset_s))
         self.state = "closed"
+        self.failure_count = 0
+        self.opened_at = 0.0
+        self._lock = threading.Lock()
 
     def allow(self) -> bool:
-        return True
+        with self._lock:
+            if self.state == "closed":
+                return True
+
+            if self.state == "open":
+                if time.monotonic() - self.opened_at >= self.reset_s:
+                    self.state = "half_open"
+                    return True
+                return False
+
+            # Chỉ cho phép một probe khi half-open.
+            return False
 
     def record(self, success: bool) -> None:
-        pass
+        with self._lock:
+            if success:
+                self.failure_count = 0
+                self.state = "closed"
+                return
+
+            self.failure_count += 1
+
+            if self.state == "half_open" or self.failure_count >= self.failure_threshold:
+                self.state = "open"
+                self.opened_at = time.monotonic()
+
 
 
 # --------------------------------------------------------------------------
