@@ -114,11 +114,65 @@ Trong production, nên sử dụng Redis với thao tác atomic bằng Lua scrip
 
 ## Phần D: Capacity, đầu gối, Little's law
 
-**D1.** Đầu gối trước và sau, goodput theo offered: _(điền)_
+**D1.** Đầu gối trước và sau, goodput theo offered: 
+| Offered load (req/s) | Starter goodput (req/s) | Starter TTFT p95 (ms) | Final goodput (req/s) | Final TTFT p95 (ms) |
+|---:|---:|---:|---:|---:|
+| 4  | 3.50  | 157   | 3.50  | 172 |
+| 8  | 6.33  | 219   | 6.33  | 203 |
+| 12 | 11.83 | 422   | 11.33 | 328 |
+| 16 | 13.17 | 1,000 | 15.17 | 406 |
+| 20 | 5.67  | 1,844 | 14.83 | 438 |
+| 24 | 6.50  | 3,500 | 15.33 | 469 |
+| 28 | 3.17  | 5,578 | 15.50 | 422 |
 
-**D2.** Kiểm Little's law: _(điền)_
+Đơn vị goodput: req/s. Cả hai kết quả được lấy từ benchmark thực tế.
 
-**D3.** Số replica cho 60 req/s và giả định: _(điền)_
+**Starter policy**
+
+- Knee point xuất hiện khoảng 12–16 req/s.
+- Goodput đạt cực đại 13.17 req/s tại offered load 16 req/s.
+- Từ 20 req/s, goodput giảm mạnh còn 5.67 req/s.
+- TTFT p95 tăng từ 422 ms tại 12 req/s lên 1,844 ms tại 20 req/s.
+
+**Final policy**
+
+- Goodput tăng đến khoảng 15–16 req/s.
+- Từ 16 đến 28 req/s, goodput gần như ổn định trong khoảng 14.83–15.50 req/s.
+- TTFT p95 luôn dưới 800 ms, kể cả tại 28 req/s.
+- Khi tải vượt capacity, policy từ chối bớt request thay vì để hàng đợi tăng không kiểm soát.
+
+**Lưu ý về `first_step_below_slo_rps`**
+
+- Starter: 16 req/s.
+- Final: 12 req/s.
+
+Final vi phạm availability SLO từ 12 req/s vì success rate chỉ còn 95.77%, thấp hơn ngưỡng 99%. Điều này thể hiện trade-off giữa availability và latency khi admission control chủ động từ chối request.
+
+**D2.** Kiểm Little's law:
+Provider có 6 decode slots. Giả định thời gian phục vụ trung bình cho response 32 tokens là:
+
+W = 0.12 + 32 × 0.008 = 0.376 giây.
+
+Theo Little's Law, throughput lý thuyết tối đa:
+
+λ_max = 6 / 0.376 ≈ 15.96 req/s.
+
+Benchmark final đo được max_goodput_rps = 15.50 req/s, tương đương khoảng 97.1% capacity lý thuyết. Sai khác nhỏ đến từ overhead của gateway, scheduling và xử lý request.
+
+
+**D3.** Số replica cho 60 req/s và giả định:
+
+Giả định mỗi provider replica đạt 15.50 req/s và workload có đặc tính tương tự benchmark.
+
+Số provider replicas tối thiểu:
+
+N = ceil(60 / 15.50) = 4 replicas.
+
+Bốn replicas có capacity ước tính 62 req/s, chỉ có headroom nhỏ. Vì vậy, production nên cân nhắc 5 provider replicas để có capacity khoảng 77.5 req/s.
+
+Theo Little's Law, tại 60 req/s và W = 0.376 giây, số request đồng thời cần xử lý khoảng 22.56. Với max_inflight = 12 mỗi gateway replica, cần ít nhất 2 gateway replicas; khuyến nghị 3 để dự phòng tải.
+
+Khi triển khai nhiều gateway replicas, cần dùng Redis hoặc cơ chế quota phân tán để đồng bộ Token Bucket giữa các replicas, tránh quota bị nhân lên theo số instance.
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
