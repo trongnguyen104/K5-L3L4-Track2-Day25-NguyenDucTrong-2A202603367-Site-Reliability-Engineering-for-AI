@@ -87,11 +87,30 @@ Kết luận: Tôn trọng Retry-After giúp cải thiện availability nhưng c
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
-**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`: _(điền)_
+**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`:
+Tôi chọn `tenant_rate_per_s = 5.0` và `tenant_burst = 5`.
+Provider có khoảng 6 decode slots và capacity thực nghiệm khoảng 15 req/s. Giới hạn mỗi tenant ở 5 req/s giúp ngăn một tenant chiếm toàn bộ tài nguyên. Burst 5 cho phép tenant gửi một nhóm request ngắn mà không bị từ chối ngay lập tức, trong khi token bucket vẫn kiểm soát tốc độ trung bình dài hạn.
 
-**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: _(điền)_
+**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: 
+Khi gateway tiếp tục nhận request dù provider đã quá tải, request phải chờ trong hàng đợi, làm tăng TTFT và có thể khiến latency vượt SLO. Load Shedding từ chối sớm bằng HTTP 503 khi concurrency đạt giới hạn hoặc TTFT p95 gần đây vượt 800 ms.
 
-**C3.** Token bucket khi có nhiều replica và bản production: _(điền)_
+Token Bucket giới hạn riêng từng tenant, tránh noisy neighbor.
+| Chỉ số | Trước Token Bucket | Sau Token Bucket | Policy hiện tại |
+|---|---|---|---|
+Shop good rate | 11.11% |	100% |	100% |
+Shop TTFT p95 |	14,266 ms |	282 ms | 203 ms |
+Noisy good rate |	5.25% | 18.03% | 17.70% |
+Noisy HTTP 429 |	1 |	250 | 251
+All good rate |	5.87% |26.69% | 26.39%
+
+Kết quả cho thấy Token Bucket cải thiện đáng kể khả năng phục vụ tenant `shop`. Trong lần benchmark mới nhất, `shop` có good rate 100% và TTFT p95 chỉ 203 ms. Các request vượt quota của `noisy` bị từ chối bằng HTTP 429.
+
+Lưu ý: lần benchmark này không ghi nhận HTTP 503, do đó chưa có bằng chứng Load Shedding được kích hoạt.
+
+**C3.** Token bucket khi có nhiều replica và bản production: 
+Token Bucket hiện lưu trạng thái trong RAM của từng gateway replica. Nếu triển khai 3 replicas, mỗi replica có quota 5 req/s, tổng quota thực tế có thể tăng lên khoảng 15 req/s.
+
+Trong production, nên sử dụng Redis với thao tác atomic bằng Lua script để chia sẻ trạng thái token bucket giữa các replicas. Có thể bổ sung quota theo tenant, API key, số lượng token đầu vào/đầu ra và concurrency để kiểm soát chi phí cũng như công bằng tài nguyên.
 
 ## Phần D: Capacity, đầu gối, Little's law
 
