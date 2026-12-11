@@ -1,6 +1,6 @@
 # Báo cáo Day 25: SRE cho dịch vụ LLM
 
-Họ tên: _(điền)_ · MSSV: _(điền)_ · Máy đo (CPU, số lõi, OS, Python): _(điền)_
+Họ tên:Nguyễn Đức Trọng · MSSV: 2A202603367 · Máy đo (CPU, số lõi, OS, Python): Intel Core i5-1035G4, 4 cores / 8 threads, Windows 10 64-bit, Python 3.12.10.
 
 Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
 
@@ -176,12 +176,109 @@ Khi triển khai nhiều gateway replicas, cần dùng Redis hoặc cơ chế qu
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
-**E1.** Ngưỡng và % budget mỗi rule: _(điền)_
+**E1.** Ngưỡng và % budget mỗi rule:
 
-**E2.** Runbook cảnh báo page nhanh: _(điền)_
 
-**E3.** Postmortem sự cố `fast_burn` (≤ 1 trang): _(điền)_
+**E2.** Runbook cảnh báo page nhanh:
+**Mục đích:** Hướng dẫn on-call xác minh và giảm thiểu sự cố khi burn rate vượt 14,4× ở cả cửa sổ 60 phút và 5 phút.
+
+**1. Xác nhận cảnh báo và phạm vi ảnh hưởng**
+
+- Ghi nhận thời điểm page, rule, burn rate và hai cửa sổ đánh giá.
+- Kiểm tra availability, error rate, request rate, goodput và HTTP status distribution.
+- Xác định sự cố ảnh hưởng toàn hệ thống hay chỉ một tenant/model/provider.
+- Không kết luận nguyên nhân chỉ từ burn-rate alert; alert cho biết mức độ tiêu thụ error budget, không tự xác định root cause.
+
+**2. Dashboard và log cần kiểm tra**
+
+Dashboard:
+- Availability và tỷ lệ request lỗi theo thời gian.
+- HTTP status, đặc biệt 429, 500, 502, 503 và 504.
+- TTFT p50/p95/p99, TPOT và goodput.
+- Provider latency, timeout, retry amplification và fallback share.
+- Circuit breaker state, inflight requests và số request bị load-shed.
+- Request rate phân tách theo tenant và model.
+
+Log JSON: lọc theo timestamp và đối chiếu các field có trong record của gateway, tối thiểu gồm `tenant`, `status`, `model`, `attempts`, `ttft_ms`, `fallback` và thông tin lỗi nếu record cung cấp. Dùng request identifier nếu schema log có field này để truy vết một request xuyên suốt gateway/provider. Không giả định field không tồn tại trong schema thực tế.
+
+**3. Giảm thiểu theo thứ tự**
+
+1. Xác định phạm vi: provider outage, lỗi model, gateway saturation hay một tenant tạo tải bất thường.
+2. Nếu primary provider/model lỗi nhưng fallback còn hoạt động, bật hoặc ưu tiên fallback đã được kiểm chứng; theo dõi fallback capacity và latency.
+3. Nếu một tenant gây noisy-neighbor, siết `tenant_rate_per_s` hoặc `tenant_burst` cho tenant đó; tránh áp quota toàn cục nếu chỉ một tenant có vấn đề.
+4. Nếu gateway/provider quá tải, giảm admission/concurrency phù hợp và bật load shedding để bảo vệ latency của request được nhận.
+5. Nếu retry làm tăng tải, kiểm tra retry amplification, giới hạn số lần retry và tôn trọng `Retry-After`; không retry lỗi không thể phục hồi như 4xx không retryable.
+6. Sau mỗi thay đổi, quan sát availability, goodput, TTFT, status codes và burn rate trước khi thực hiện thay đổi tiếp theo.
+
+**4. Escalate**
+
+Escalate tới service owner/provider owner khi:
+- Provider tiếp tục timeout hoặc trả lỗi sau khi đã chuyển fallback.
+- Nhiều tenant/model cùng bị ảnh hưởng.
+- Fallback cũng quá tải hoặc circuit breaker liên tục mở.
+- Burn rate vẫn vượt ngưỡng sau các biện pháp giảm thiểu.
+- Cần thay đổi hạ tầng, quota hoặc cấu hình ngoài quyền của on-call.
+
+**5. Điều kiện đóng incident**
+
+Chỉ đóng incident khi nguyên nhân hoặc yếu tố kích hoạt đã được kiểm soát, availability và latency phục hồi, lỗi không tái diễn trong thời gian quan sát, burn rate giảm xuống dưới ngưỡng ở cả hai cửa sổ và action item đã được ghi nhận. Việc hết page không tự động đồng nghĩa incident đã được giải quyết.
+
+
+**E3.** Postmortem sự cố `fast_burn` (≤ 1 trang): 
+
+**Tóm tắt**
+
+Trong mô phỏng 30 ngày, dịch vụ gặp sự cố `fast_burn` với error ratio 25% trong 60 phút. Rule `page-fast` phát hiện và page sau 34 phút. Đây là sự cố tiêu thụ error budget nhanh, cần phản ứng theo quy trình on-call.
+
+**Tác động**
+
+- Error ratio trong thời gian sự cố: 25%.
+- Error budget consumed do bộ mô phỏng báo cáo: 0,0466, tương đương **4,66% error budget**.
+- Thời gian phát hiện: 34 phút sau khi sự cố bắt đầu.
+- Sự cố kéo dài trong mô phỏng: 60 phút.
+
+Giá trị `budget_consumed` được lấy trực tiếp từ `results/alerts.json`; không thay bằng phép ước lượng từ error ratio vì bộ mô phỏng có cách tính budget riêng.
+
+**Timeline**
+
+| Thời điểm mô phỏng | Sự kiện |
+|---|---|
+| Phút 7.800 | Sự cố `fast_burn` bắt đầu |
+| Phút 7.834 | Rule `page-fast` kích hoạt; on-call được page |
+| Phút 7.860 | Kết thúc khoảng sự cố 60 phút theo dữ liệu mô phỏng |
+
+**Nguyên nhân gốc giả định**
+
+Dữ liệu burn replay chỉ cung cấp error ratio, thời lượng và mức budget tiêu thụ; không cung cấp bằng chứng đủ để xác định nguyên nhân kỹ thuật cụ thể. Giả thuyết cần kiểm chứng là provider/model có tỷ lệ lỗi hoặc timeout tăng mạnh, hoặc gateway gặp tình trạng quá tải/retry làm tăng lỗi. Cần đối chiếu log provider, status code, retry attempts, breaker state và fallback share trước khi xác nhận root cause.
+
+**Điều làm tốt**
+
+- Alert dùng đồng thời cửa sổ dài và ngắn, giảm khả năng page do spike ngắn.
+- `page-fast` phát hiện được `fast_burn`.
+- Bộ rule cuối cùng không page nhầm `blip`; `noise_pages = 0`.
+- Có thể đối chiếu burn rate với availability, latency và trạng thái retry/fallback để hỗ trợ điều tra.
+
+**Điều cần cải thiện**
+
+- Giảm độ trễ phát hiện fast burn nếu yêu cầu vận hành cần phản ứng nhanh hơn; trong lần replay này page delay là 34 phút.
+- Bổ sung dashboard phân tách lỗi theo tenant, model và provider.
+- Ghi nhận rõ request identifier, nguyên nhân lỗi, retry và fallback trong log để truy vết.
+- Diễn tập runbook provider outage và xác minh fallback capacity định kỳ.
+
+**Action items**
+
+| Hành động | Chủ sở hữu | Ưu tiên |
+|---|---|---|
+| Bổ sung dashboard burn rate, availability và lỗi theo tenant/model/provider | SRE | Cao |
+| Kiểm tra log provider, timeout, retry amplification và circuit breaker trong sự cố | Backend/AI Platform | Cao |
+| Kiểm thử fallback capacity và quy trình chuyển model | AI Platform | Cao |
+| Diễn tập runbook và rà soát độ trễ phát hiện alert | SRE/On-call | Trung bình |
+
+Postmortem này không quy trách nhiệm cho cá nhân. Các giả thuyết về nguyên nhân cần được xác minh bằng telemetry trước khi chuyển thành kết luận chính thức.
+
 
 ## Ghi chú dùng AI
 
-_(điền)_
+Tôi sử dụng AI như một công cụ hỗ trợ trong quá trình thực hiện Lab 25 – Site Reliability Engineering for AI, bao gồm cả 5 phần A–E.
+
+Tôi trực tiếp thực hiện các lệnh trong môi trường lab, kiểm tra mã nguồn, chạy các bài kiểm thử và đối chiếu kết quả thực tế. Những số liệu được đưa vào báo cáo dựa trên output của chương trình, không sử dụng số liệu giả định thay thế cho kết quả đo.
