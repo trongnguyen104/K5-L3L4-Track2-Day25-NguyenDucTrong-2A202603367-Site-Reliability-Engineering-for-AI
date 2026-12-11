@@ -1,0 +1,70 @@
+services:
+  ai-agent-service:
+    build:
+      context: ./agent
+    container_name: ai-agent-service
+    environment:
+      OTEL_SERVICE_NAME: ai-agent-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      OTEL_TRACES_SAMPLER: parentbased_always_on
+      OTEL_TRACES_SAMPLER_ARG: "1.0"
+      WEATHER_TOOL_URL: http://weather-tool-service:8001
+    ports:
+      - "8000:8000"
+    depends_on:
+      - weather-tool-service
+      - otel-collector
+    restart: unless-stopped
+
+  weather-tool-service:
+    build:
+      context: ./weather_tool
+    container_name: weather-tool-service
+    environment:
+      OTEL_SERVICE_NAME: weather-tool-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      OTEL_TRACES_SAMPLER: parentbased_always_on
+      OTEL_TRACES_SAMPLER_ARG: "1.0"
+    expose:
+      - "8001"
+    depends_on:
+      - otel-collector
+    restart: unless-stopped
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.123.0
+    container_name: otel-collector
+    command:
+      - --config=/etc/otelcol-contrib/config.yaml
+    volumes:
+      - ./otel-collector/config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8889:8889"
+    depends_on:
+      - jaeger
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.3.0
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/jaeger:2.5.0
+    container_name: jaeger
+    command:
+      - --config=/etc/jaeger/config.yaml
+    volumes:
+      - ./jaeger-config.yaml:/etc/jaeger/config.yaml:ro
+    ports:
+      - "16686:16686"
+    restart: unless-stopped
